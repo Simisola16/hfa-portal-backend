@@ -16,6 +16,7 @@ import { generateHfaId } from '../lib/idGenerator.js';
 import dotenv from 'dotenv';
 import { getClientUrl, getAdminUrl, resolveCertificateUrl } from '../lib/urls.js';
 import { getSuperadminEmails, sendEmail, emailFrom } from '../lib/mailer.js';
+import { getAddOnEligibility, ADDON_BLOCKED_MESSAGE } from '../lib/addOnEligibility.js';
 
 dotenv.config();
 
@@ -381,6 +382,30 @@ router.post('/', authenticateToken, upload.any(), async (req, res) => {
       ? addon_type
       : 'add_product';
 
+    // ── Eligibility gate: Add-on is only allowed for sites that completed their certification application ──
+    if (!isStaffUser(req.user, req.userModelType)) {
+      const companyIds = [req.user._id, req.user.parent_client_id].filter(Boolean);
+      const elig = await getAddOnEligibility(companyIds);
+      let allowed = false;
+
+      if (site_id) allowed = elig.eligibleSiteIds.includes(String(site_id));
+
+      if (!allowed && certificate_id && mongoose.isValidObjectId(String(certificate_id))) {
+        const issuedCert = await Certificate.findOne({
+          _id: certificate_id,
+          client_id: { $in: companyIds.map(String) },
+          status: { $nin: ['under_review', 'draft'] }
+        }).select('site_id').lean();
+        allowed = Boolean(issuedCert) && (!site_id || !issuedCert.site_id || String(issuedCert.site_id) === String(site_id));
+      }
+
+      if (!site_id && !certificate_id) allowed = elig.hasAnyEligible;
+
+      if (!allowed) {
+        return res.status(403).json({ error: ADDON_BLOCKED_MESSAGE, code: 'ADDON_NOT_ELIGIBLE' });
+      }
+    }
+
     let targetCertId = certificate_id;
     if (certificate_id) {
       const allowedClientIds = [req.user._id.toString(), req.user.parent_client_id?.toString()].filter(Boolean);
@@ -488,6 +513,18 @@ router.post('/', authenticateToken, upload.any(), async (req, res) => {
     });
 
     res.status(201).json({ data });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ─── GET /api/add-on-applications/eligibility ────────────────────────────────
+// Tells the client portal which sites may submit Add-on requests (certification application completed)
+router.get('/eligibility', authenticateToken, async (req, res) => {
+  try {
+    const companyIds = [req.user._id, req.user.parent_client_id].filter(Boolean);
+    const elig = await getAddOnEligibility(companyIds);
+    res.json({ data: { ...elig, message: ADDON_BLOCKED_MESSAGE } });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
