@@ -692,14 +692,14 @@ router.post('/preview-live', authenticateToken, requireAdmin, async (req, res) =
       }
     } else if (Array.isArray(products_covered) && products_covered.length > 0) {
       parsedProducts = products_covered.map((p, idx) => ({
-        code: typeof p === 'object' && p.code ? p.code : `PRD-${String(idx + 1).padStart(2, '0')}`,
+        code: typeof p === 'object' && p.code ? p.code : '',
         name: typeof p === 'string' ? p : (p.name || `Product ${idx + 1}`),
         description: typeof p === 'object' ? (p.description || p.name) : p
       }));
     }
 
-    const cleanProducts = parsedProducts.map((p, idx) => ({
-      code: typeof p === 'object' && p.code ? p.code : `PRD-${String(idx + 1).padStart(2, '0')}`,
+    const cleanProducts = parsedProducts.map((p) => ({
+      code: typeof p === 'object' && p.code ? p.code : '',
       name: typeof p === 'string' ? p.trim() : (p.name || '').trim(),
       description: typeof p === 'object' ? (p.description || p.name || '') : '',
       category: typeof p === 'object' ? (p.category || 'Halal Certified') : 'Halal Certified',
@@ -1416,9 +1416,9 @@ router.post('/', authenticateToken, requireAdmin, requireFinalInvoicePaidForCert
       try {
         parsedProductDetails = JSON.parse(product_details);
       } catch (e) {
-        parsedProductDetails = parsedProducts.map((p, idx) => ({
+        parsedProductDetails = parsedProducts.map((p) => ({
           name: typeof p === 'string' ? p : (p.name || p.title),
-          code: typeof p === 'object' && p.code ? p.code : `PRD-${String(idx + 1).padStart(2, '0')}`,
+          code: typeof p === 'object' && p.code ? p.code : '',
           description: typeof p === 'object' && p.description ? p.description : '',
           category: 'Halal Certified',
           barcode: ''
@@ -1489,8 +1489,8 @@ router.post('/', authenticateToken, requireAdmin, requireFinalInvoicePaidForCert
       } else {
         // Auto-generate initial PDF preview
         try {
-          const productCategories = (parsedProductDetails.length > 0 ? parsedProductDetails : parsedProducts).map((p, idx) => ({
-            code: typeof p === 'object' && p.code ? p.code : `PRD-${String(idx + 1).padStart(2, '0')}`,
+          const productCategories = (parsedProductDetails.length > 0 ? parsedProductDetails : parsedProducts).map((p) => ({
+            code: typeof p === 'object' && p.code ? p.code : '',
             name: typeof p === 'string' ? p : (p.name || p.title || p.description),
             description: typeof p === 'object' ? (p.description || p.name) : p
           }));
@@ -1839,8 +1839,9 @@ async function performCertificateIssuance({ certificate, application_id, client_
     }
   }
 
-  // Sync products covered to Product collection
+  // Sync products covered to Product collection (match by ID or case-insensitive name so codeless products are not duplicated)
   try {
+    const escapeSyncRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const prodsToSync = (certificate.product_details && certificate.product_details.length > 0)
       ? certificate.product_details
       : (certificate.products_covered || []).map(p => (typeof p === 'string' ? { name: p } : p));
@@ -1848,33 +1849,51 @@ async function performCertificateIssuance({ certificate, application_id, client_
     for (const prod of prodsToSync) {
       const prodName = typeof prod === 'string' ? prod.trim() : (prod.name || prod.product_name || prod.title || '').trim();
       if (!prodName) continue;
-      const prodCode = typeof prod === 'object' ? (prod.code || prod.barcode || '') : '';
+      const prodCode = typeof prod === 'object' ? (prod.code || prod.barcode || '').trim() : '';
+      const isAutoPlaceholderCode = /^PRD-\d+$/i.test(prodCode);
       const prodDesc = typeof prod === 'object' ? (prod.description || '') : '';
       const prodCategory = typeof prod === 'object' ? (prod.category || 'Halal Certified') : 'Halal Certified';
       const prodType = typeof prod === 'object' ? (prod.product_type || 'Processed') : 'Processed';
+      const prodId = typeof prod === 'object' ? (prod._id || prod.id || prod._sourceId) : null;
 
-      const syncQuery = { client_id, name: prodName };
-      if (prodCode) syncQuery.code = prodCode;
-      if (site_id) syncQuery.site_id = site_id;
+      let existingProd = null;
+      if (prodId && mongoose.isValidObjectId(String(prodId))) {
+        existingProd = await Product.findOne({ _id: prodId, client_id });
+      }
+      if (!existingProd) {
+        const nameRegex = new RegExp(`^${escapeSyncRegex(prodName)}$`, 'i');
+        if (site_id) {
+          existingProd = await Product.findOne({ client_id, site_id, name: nameRegex });
+        }
+        if (!existingProd) {
+          existingProd = await Product.findOne({ client_id, name: nameRegex });
+        }
+      }
 
-      await Product.findOneAndUpdate(
-        syncQuery,
-        {
-          $set: {
-            client_id,
-            site_id: site_id || undefined,
-            certificate_id: certificate._id.toString(),
-            name: prodName,
-            code: prodCode,
-            category: prodCategory,
-            product_type: prodType,
-            description: prodDesc,
-            status: 'active',
-            updated_at: new Date()
-          }
-        },
-        { upsert: true, new: true }
-      );
+      if (existingProd) {
+        existingProd.certificate_id = certificate._id.toString();
+        if (site_id) existingProd.site_id = site_id;
+        if (prodCode && !isAutoPlaceholderCode) existingProd.code = prodCode;
+        if (prodCategory) existingProd.category = prodCategory;
+        if (prodType) existingProd.product_type = prodType;
+        if (prodDesc) existingProd.description = prodDesc;
+        existingProd.status = 'active';
+        existingProd.updated_at = new Date();
+        await existingProd.save();
+      } else {
+        await Product.create({
+          client_id,
+          site_id: site_id || undefined,
+          certificate_id: certificate._id.toString(),
+          name: prodName,
+          code: isAutoPlaceholderCode ? '' : prodCode,
+          category: prodCategory,
+          product_type: prodType,
+          description: prodDesc,
+          status: 'active',
+          updated_at: new Date()
+        });
+      }
     }
   } catch (syncErr) {
     console.warn('[Certificate] Product sync warning during issuance:', syncErr.message);
@@ -1999,6 +2018,9 @@ router.put('/:id', authenticateToken, requireReviewCertificatePrivilege, upload.
       cert.uploaded_filename = req.file.originalname;
     }
 
+    if (req.body.certificate_url !== undefined && req.body.certificate_url) {
+      cert.certificate_url = req.body.certificate_url;
+    }
     if (req.body.is_custom_upload !== undefined) {
       cert.is_custom_upload = req.body.is_custom_upload === true || req.body.is_custom_upload === 'true';
     }
@@ -2036,100 +2058,135 @@ router.post('/:id/regenerate', authenticateToken, requireReviewCertificatePrivil
       products_covered,
       product_details,
       certificate_type,
-      certificate_number
+      certificate_number,
+      preview_only
     } = req.body;
 
-    if (certificate_number) cert.certificate_number = certificate_number;
-    if (certificate_type) cert.certificate_type = certificate_type;
-    if (company_name) cert.company_name = company_name;
-    if (company_address) cert.company_address = company_address;
-    if (manufacturing_address !== undefined) cert.manufacturing_address = (manufacturing_address || '').trim();
-    if (product_category) {
-      cert.product_category = product_category;
-      cert.scope = product_category;
-    } else if (scope) {
-      cert.scope = scope;
-    }
-    if (issue_date) cert.issue_date = issue_date;
-    if (expiry_date) cert.expiry_date = expiry_date;
-    if (audit_date !== undefined) cert.audit_date = audit_date;
-    else if (certification_start_date) cert.audit_date = certification_start_date;
-    if (certification_start_date) cert.certification_start_date = certification_start_date;
-    if (current_cycle_start_date) cert.current_cycle_start_date = current_cycle_start_date;
-    if (original_cycle_start_date) cert.original_cycle_start_date = original_cycle_start_date;
+    const isPreviewOnly = preview_only === true || preview_only === 'true';
 
-    if (products_covered && Array.isArray(products_covered)) {
-      cert.products_covered = products_covered;
-    }
-    if (product_details && Array.isArray(product_details)) {
-      cert.product_details = product_details;
-    }
-    if (req.body.product_table_columns !== undefined) {
-      cert.product_table_columns = Number(req.body.product_table_columns);
+    // Build effective values without mutating/saving the DB document when preview_only is true
+    const effCertNumber = certificate_number || cert.certificate_number;
+    const effCertType = certificate_type || cert.certificate_type;
+    const effCompanyName = company_name || cert.company_name;
+    const effCompanyAddress = company_address !== undefined ? company_address : cert.company_address;
+    const effMfgAddress = manufacturing_address !== undefined ? (manufacturing_address || '').trim() : cert.manufacturing_address;
+    const effScope = product_category || scope || cert.scope;
+    const effIssueDate = issue_date || cert.issue_date;
+    const effExpiryDate = expiry_date || cert.expiry_date;
+    const effAuditDate = audit_date !== undefined ? audit_date : (certification_start_date || cert.audit_date);
+    const effCertStartDate = certification_start_date || cert.certification_start_date;
+    const effCurrentCycleDate = current_cycle_start_date || cert.current_cycle_start_date;
+    const effOriginalCycleDate = original_cycle_start_date || cert.original_cycle_start_date;
+    const effProductsCovered = (products_covered && Array.isArray(products_covered)) ? products_covered : cert.products_covered;
+    const effProductDetails = (product_details && Array.isArray(product_details)) ? product_details : cert.product_details;
+    const effTableColsInput = req.body.product_table_columns !== undefined ? Number(req.body.product_table_columns) : cert.product_table_columns;
+
+    if (!isPreviewOnly) {
+      if (certificate_number) cert.certificate_number = certificate_number;
+      if (certificate_type) cert.certificate_type = certificate_type;
+      if (company_name) cert.company_name = company_name;
+      if (company_address !== undefined) cert.company_address = company_address;
+      if (manufacturing_address !== undefined) cert.manufacturing_address = (manufacturing_address || '').trim();
+      if (product_category) {
+        cert.product_category = product_category;
+        cert.scope = product_category;
+      } else if (scope) {
+        cert.scope = scope;
+      }
+      if (issue_date) cert.issue_date = issue_date;
+      if (expiry_date) cert.expiry_date = expiry_date;
+      if (audit_date !== undefined) cert.audit_date = audit_date;
+      else if (certification_start_date) cert.audit_date = certification_start_date;
+      if (certification_start_date) cert.certification_start_date = certification_start_date;
+      if (current_cycle_start_date) cert.current_cycle_start_date = current_cycle_start_date;
+      if (original_cycle_start_date) cert.original_cycle_start_date = original_cycle_start_date;
+
+      if (products_covered && Array.isArray(products_covered)) {
+        cert.products_covered = products_covered;
+      }
+      if (product_details && Array.isArray(product_details)) {
+        cert.product_details = product_details;
+      }
+      if (req.body.product_table_columns !== undefined) {
+        cert.product_table_columns = Number(req.body.product_table_columns);
+      }
+
+      // If this certificate has an admin-uploaded custom PDF and force is not explicitly requested, PRESERVE IT!
+      if (cert.is_custom_upload && cert.certificate_url && !req.body.force && !req.body.force_regenerate) {
+        console.log(`[Certificate] Preserving admin-uploaded certificate PDF for ${cert.certificate_number} during regenerate call.`);
+        cert.updated_at = new Date();
+        await cert.save();
+        return res.json({
+          success: true,
+          message: 'Admin-uploaded certificate preserved. System did not overwrite your file.',
+          certificateUrl: cert.certificate_url,
+          data: cert,
+          is_custom_upload: true
+        });
+      }
+
+      // If forced to regenerate from template, clear custom upload flag
+      if (req.body.force || req.body.force_regenerate) {
+        cert.is_custom_upload = false;
+        cert.uploaded_filename = null;
+      }
     }
 
-    // If this certificate has an admin-uploaded custom PDF and force is not explicitly requested, PRESERVE IT!
-    if (cert.is_custom_upload && cert.certificate_url && !req.body.force && !req.body.force_regenerate) {
-      console.log(`[Certificate] Preserving admin-uploaded certificate PDF for ${cert.certificate_number} during regenerate call.`);
-      cert.updated_at = new Date();
-      await cert.save();
-      return res.json({
-        success: true,
-        message: 'Admin-uploaded certificate preserved. System did not overwrite your file.',
-        certificateUrl: cert.certificate_url,
-        data: cert,
-        is_custom_upload: true
-      });
-    }
+    const hasExplicitDetails = Array.isArray(product_details);
+    const prods = hasExplicitDetails
+      ? effProductDetails
+      : (effProductDetails && effProductDetails.length > 0)
+        ? effProductDetails
+        : (effProductsCovered || []).map((p) => ({
+          code: typeof p === 'object' && p.code ? p.code : '',
+          name: typeof p === 'string' ? p : (p.name || p.title || p.description),
+          description: typeof p === 'object' ? (p.description || p.name) : p
+        }));
 
-    // If forced to regenerate from template, clear custom upload flag
-    if (req.body.force || req.body.force_regenerate) {
-      cert.is_custom_upload = false;
-      cert.uploaded_filename = null;
-    }
-
-    const prods = (cert.product_details && cert.product_details.length > 0)
-      ? cert.product_details
-      : (cert.products_covered || []).map((p, idx) => ({
-        code: typeof p === 'object' && p.code ? p.code : `PRD-${String(idx + 1).padStart(2, '0')}`,
-        name: typeof p === 'string' ? p : (p.name || p.title || p.description),
-        description: typeof p === 'object' ? (p.description || p.name) : p
-      }));
-
-    const filename = `${cert.certificate_number}.pdf`;
-    const s3Key = generateS3Key('certificates', filename);
+    const filename = `${effCertNumber}.pdf`;
+    const s3Key = generateS3Key(isPreviewOnly ? 'certificates/previews' : 'certificates', filename);
     const certPath = getS3PathFromKey(s3Key);
     const fullCertUrl = resolveCertificateUrl(certPath);
 
     // Derive the normalised scheme to get its defaultColumns
-    const regenNormScheme = normalizeCertificateType(cert.certificate_type || 'HFA Scheme', cert.scope || cert.product_category || '');
+    const regenNormScheme = normalizeCertificateType(effCertType || 'HFA Scheme', effScope || '');
     const regenSchemeDef = CERTIFICATE_SCHEMES[regenNormScheme] || CERTIFICATE_SCHEMES['HFA SCHEME NON MEAT'];
     // Respect any explicitly stored column count; otherwise use the scheme default (HFA=1, GSO/SMIIC=2)
-    const regenTableCols = [1, 2, 3].includes(Number(cert.product_table_columns))
-      ? Number(cert.product_table_columns)
+    const regenTableCols = [1, 2, 3].includes(Number(effTableColsInput))
+      ? Number(effTableColsInput)
       : regenSchemeDef.defaultColumns;
 
     const pdfBuffer = await generateCertificate({
-      certificateType: cert.certificate_type || 'HFA Scheme',
-      businessName: cert.company_name || '',
-      businessAddress: cert.company_address || '',
-      manufacturerAddress: cert.manufacturing_address || '',
-      certificateNumber: cert.certificate_number,
-      scopeOfCertification: cert.scope || '',
-      productCategory: cert.scope,
+      certificateType: effCertType || 'HFA Scheme',
+      businessName: effCompanyName || '',
+      businessAddress: effCompanyAddress || '',
+      manufacturerAddress: effMfgAddress || '',
+      certificateNumber: effCertNumber,
+      scopeOfCertification: effScope || '',
+      productCategory: effScope,
       productCategories: prods,
       products: prods,
       productTableColumns: regenTableCols,
-      issueDate: cert.issue_date || new Date(),
-      expiryDate: cert.expiry_date || new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
-      auditDate: cert.audit_date || cert.certification_start_date || cert.issue_date || new Date(),
-      certificationStartDate: cert.certification_start_date || cert.issue_date || new Date(),
-      currentCycleStartDate: cert.current_cycle_start_date || cert.issue_date || new Date(),
-      originalCycleStartDate: cert.original_cycle_start_date || cert.issue_date || new Date(),
+      issueDate: effIssueDate || new Date(),
+      expiryDate: effExpiryDate || new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
+      auditDate: effAuditDate || effCertStartDate || effIssueDate || new Date(),
+      certificationStartDate: effCertStartDate || effIssueDate || new Date(),
+      currentCycleStartDate: effCurrentCycleDate || effIssueDate || new Date(),
+      originalCycleStartDate: effOriginalCycleDate || effIssueDate || new Date(),
       certificate_url: fullCertUrl
     });
 
-    const newUrl = await uploadToS3(pdfBuffer, filename, 'application/pdf', 'certificates', s3Key);
+    const newUrl = await uploadToS3(pdfBuffer, filename, 'application/pdf', isPreviewOnly ? 'certificates/previews' : 'certificates', s3Key);
+
+    if (isPreviewOnly) {
+      return res.json({
+        success: true,
+        previewOnly: true,
+        message: 'Certificate preview regenerated (not saved to database yet)',
+        certificateUrl: newUrl
+      });
+    }
+
     cert.certificate_url = newUrl;
     cert.updated_at = new Date();
     await cert.save();
@@ -2232,8 +2289,8 @@ const handleApproveAndSendCertificate = async (req, res) => {
       try {
         const prods = (cert.product_details && cert.product_details.length > 0)
           ? cert.product_details
-          : (cert.products_covered || []).map((p, idx) => ({
-            code: typeof p === 'object' && p.code ? p.code : `PRD-${String(idx + 1).padStart(2, '0')}`,
+          : (cert.products_covered || []).map((p) => ({
+            code: typeof p === 'object' && p.code ? p.code : '',
             name: typeof p === 'string' ? p : (p.name || p.title || p.description),
             description: typeof p === 'object' ? (p.description || p.name) : p
           }));
@@ -2346,8 +2403,8 @@ async function buildCertDataFromApplication(application) {
   else if (application?.category?.toLowerCase().includes('gso') || application?.category?.toLowerCase().includes('uae')) scheme = 'GSO non-meat';
   else if (application?.category?.toLowerCase().includes('non-meat') || application?.category?.toLowerCase().includes('non meat')) scheme = 'HFA Scheme (non-meat)';
 
-  const productCategories = (application.products || []).map((p, idx) => ({
-    code: p.brand || p.code || `PRD-${String(idx + 1).padStart(2, '0')}`,
+  const productCategories = (application.products || []).map((p) => ({
+    code: p.brand || p.code || '',
     name: p.name,
     description: p.description || p.name
   }));
@@ -2541,8 +2598,8 @@ router.post('/:certificateId/regenerate', authenticateToken, requireReviewCertif
     const prods = (certificate.product_details && certificate.product_details.length > 0)
       ? certificate.product_details
       : (Array.isArray(parsedProducts) && parsedProducts.length > 0 ? parsedProducts : ['Certified Halal Products'])
-        .map((p, idx) => ({
-          code: typeof p === 'object' && p.code ? p.code : `PRD-${String(idx + 1).padStart(2, '0')}`,
+        .map((p) => ({
+          code: typeof p === 'object' && p.code ? p.code : '',
           name: typeof p === 'string' ? p : (p?.name || p?.title || p?.description || String(p)),
           description: typeof p === 'object' ? (p?.description || p?.name) : p
         }));
@@ -2862,7 +2919,7 @@ router.post('/direct-issue', authenticateToken, requireDirectCertificatePermissi
       cleanProducts.push({
         _sourceId: typeof p === 'object' ? (p._sourceId || p._id || p.id || null) : null,
         name,
-        code: typeof p === 'object' ? (p.code || p.barcode || `GEN-${String(cleanProducts.length + 1).padStart(2, '0')}`) : `GEN-${String(cleanProducts.length + 1).padStart(2, '0')}`,
+        code: typeof p === 'object' ? (p.code || p.barcode || '') : '',
         category: typeof p === 'object' ? (p.category || 'General Food') : 'General Food',
         product_type: typeof p === 'object' ? (p.product_type || 'Processed') : 'Processed',
         barcode: typeof p === 'object' ? (p.barcode || '') : '',
@@ -2907,10 +2964,10 @@ router.post('/direct-issue', authenticateToken, requireDirectCertificatePermissi
           scopeOfCertification: effectiveScope,
           productCategory: effectiveScope,
           productCategories: cleanProducts.length > 0
-            ? cleanProducts.map(p => ({ code: p.code || 'PRD-01', name: p.name, description: p.description || p.name, category: p.category || 'Halal Certified' }))
+            ? cleanProducts.map(p => ({ code: p.code || '', name: p.name, description: p.description || p.name, category: p.category || 'Halal Certified' }))
             : [],
           products: cleanProducts.length > 0
-            ? cleanProducts.map(p => ({ code: p.code || 'PRD-01', name: p.name, description: p.description || p.name, category: p.category || 'Halal Certified' }))
+            ? cleanProducts.map(p => ({ code: p.code || '', name: p.name, description: p.description || p.name, category: p.category || 'Halal Certified' }))
             : [],
           productTableColumns: resolvedTableCols,
           issueDate: parsedIssueDate,
@@ -3003,12 +3060,22 @@ router.post('/direct-issue', authenticateToken, requireDirectCertificatePermissi
     }
 
     // 7. Save / Link Products in Product collection linked to certificate
+    const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const createdProductDocs = [];
     for (const prod of cleanProducts) {
       let existingProd = null;
       const prodId = prod._sourceId;
       if (prodId && mongoose.isValidObjectId(prodId)) {
         existingProd = await Product.findOne({ _id: prodId, client_id: targetClientId });
+      }
+      if (!existingProd && prod.name && prod.name.trim()) {
+        const nameRegex = new RegExp(`^${escapeRegex(prod.name.trim())}$`, 'i');
+        if (targetSiteId) {
+          existingProd = await Product.findOne({ client_id: targetClientId, site_id: targetSiteId, name: nameRegex });
+        }
+        if (!existingProd) {
+          existingProd = await Product.findOne({ client_id: targetClientId, name: nameRegex });
+        }
       }
 
       if (existingProd) {
@@ -3017,7 +3084,9 @@ router.post('/direct-issue', authenticateToken, requireDirectCertificatePermissi
         existingProd.status = 'active';
         existingProd.source = existingProd.source || 'admin';
         existingProd.application_type = existingProd.application_type || 'Direct';
-        if (prod.code) existingProd.code = prod.code;
+        if (prod.code && !/^PRD-\d+$/i.test(String(prod.code).trim())) {
+          existingProd.code = prod.code;
+        }
         if (prod.barcode) existingProd.barcode = prod.barcode;
         if (prod.category) existingProd.category = prod.category;
         if (prod.product_type) existingProd.product_type = prod.product_type;
