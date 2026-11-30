@@ -9,6 +9,7 @@ import { authenticateToken, isStaffUser } from '../middleware/auth.js';
 import { createNotification } from '../lib/notifications.js';
 import { emitAddOnUpdate } from '../lib/socket.js';
 import { generateProductApprovalPdfBuffer } from '../services/productApprovalPdfGenerator.js';
+import { getAddOnEligibility, ADDON_BLOCKED_MESSAGE } from '../lib/addOnEligibility.js';
 const router = express.Router();
 
 function canUserManageProducts(user, userModelType) {
@@ -736,6 +737,16 @@ router.post('/', authenticateToken, async (req, res) => {
     }
 
     // All add-on product requests from clients MUST go to the Add-on Request page ONLY
+    // Eligibility gate: Add-on is only allowed for sites that completed their certification application
+    {
+      const companyIds = [req.user._id, req.user.parent_client_id].filter(Boolean);
+      const elig = await getAddOnEligibility(companyIds);
+      const allowed = site_id ? elig.eligibleSiteIds.includes(String(site_id)) : elig.hasAnyEligible;
+      if (!allowed) {
+        return res.status(403).json({ error: ADDON_BLOCKED_MESSAGE, code: 'ADDON_NOT_ELIGIBLE' });
+      }
+    }
+
     const addOnApp = new AddOnApplication({
       client_id: req.user.parent_client_id || req.user._id,
       site_id: site_id || undefined,
