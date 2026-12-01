@@ -651,7 +651,7 @@ router.post('/direct-batch', authenticateToken, async (req, res) => {
       if (!name) return null;
 
       const code = p.code && p.code.trim() ? p.code.trim() : '';
-      const category = p.category && p.category.trim() ? p.category.trim() : 'General Food Products';
+      const category = p.category && p.category.trim() ? p.category.trim() : '';
       const product_type = p.product_type && p.product_type.trim() ? p.product_type.trim() : 'Processed';
       const description = p.description ? p.description.trim() : '';
       const productNotes = p.notes ? p.notes.trim() : (notes || 'Directly registered by administrator');
