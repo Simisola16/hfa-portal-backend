@@ -1112,14 +1112,12 @@ router.get('/:id/site-products', authenticateToken, requireAdmin, async (req, re
       }
     };
 
-    // Add in priority order: Database products, Logsheet, Application, Certificate details
+    // Add in priority order: Database products; only fall back to Logsheet/Application/Certificate details if no site-scoped db products exist
     dbProducts.forEach(p => addProduct(p, 'site_inventory'));
-    logsheetProducts.forEach(p => addProduct(p, 'logsheet'));
-    appProducts.forEach(p => addProduct(p, 'application'));
 
-    // Only add cert.product_details / products_covered if no site-scoped db products exist,
-    // preventing old/foreign products recorded on the certificate from polluting the site catalog
     if (dbProducts.length === 0) {
+      logsheetProducts.forEach(p => addProduct(p, 'logsheet'));
+      appProducts.forEach(p => addProduct(p, 'application'));
       if (Array.isArray(cert.product_details)) {
         cert.product_details.forEach(p => addProduct(p, 'certificate'));
       }
