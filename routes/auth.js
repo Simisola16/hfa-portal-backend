@@ -668,7 +668,13 @@ router.get('/profile', authenticateToken, async (req, res) => {
 // PUT /api/auth/profile
 router.put('/profile', authenticateToken, async (req, res) => {
   if (req.user.is_impersonation || req.is_impersonation) {
-    if (req.body.phone || req.body.email || req.body.password) {
+    const isChangingPassword = Boolean(req.body.password);
+    const isChangingEmail = req.body.email !== undefined &&
+      String(req.body.email).trim().toLowerCase() !== String(req.user.email || '').trim().toLowerCase();
+    const isChangingPhone = req.body.phone !== undefined &&
+      String(req.body.phone).trim() !== String(req.user.phone || '').trim();
+
+    if (isChangingPassword || isChangingEmail || isChangingPhone) {
       return res.status(403).json({ error: 'Action forbidden. Impersonated sessions cannot change security-sensitive settings.' });
     }
   }
@@ -703,7 +709,11 @@ router.put('/profile', authenticateToken, async (req, res) => {
     }
     // ─────────────────────────────────────────────────────────────────────────
 
-    const updateFields = { phone, address, postcode, country, updated_at: new Date() };
+    const updateFields = { updated_at: new Date() };
+    if (phone !== undefined) updateFields.phone = phone;
+    if (address !== undefined) updateFields.address = address;
+    if (postcode !== undefined) updateFields.postcode = postcode;
+    if (country !== undefined) updateFields.country = country;
 
     // Allow editing full_name and company_name
     if (req.body.full_name !== undefined && req.body.full_name.trim()) {
