@@ -108,13 +108,36 @@ function fitText(text, maxWidth, font, baseSize, minSize = 5.8) {
 
 /**
  * Wraps text into multiple lines for pdf-lib table/metadata layout.
+ * Pass maxLines = Infinity (or null) to wrap all text without truncating.
  */
 function wrapTextLines(text, maxWidth, font, size, maxLines = 2) {
   if (!text) return [];
   const sanitized = sanitizeForPdf(text);
   if (!sanitized) return [];
+  const unlimited = maxLines === null || maxLines === undefined || maxLines === Infinity || maxLines <= 0;
+  const effectiveMaxLines = unlimited ? Number.MAX_SAFE_INTEGER : maxLines;
   const paragraphs = sanitized.split(/\r?\n/);
   const lines = [];
+
+  const splitLongToken = (token) => {
+    const chunks = [];
+    let part = '';
+    for (let c = 0; c < token.length; c++) {
+      const next = part + token[c];
+      try {
+        if (part && font.widthOfTextAtSize(next, size) > maxWidth) {
+          chunks.push(part);
+          part = token[c];
+        } else {
+          part = next;
+        }
+      } catch (e) {
+        part = next;
+      }
+    }
+    if (part) chunks.push(part);
+    return chunks;
+  };
 
   for (let pIdx = 0; pIdx < paragraphs.length; pIdx++) {
     const para = paragraphs[pIdx].trim();
@@ -129,73 +152,98 @@ function wrapTextLines(text, maxWidth, font, size, maxLines = 2) {
         if (font.widthOfTextAtSize(testLine, size) <= maxWidth) {
           currentLine = testLine;
         } else {
-          if (currentLine) lines.push(currentLine);
-          if (lines.length === maxLines - 1) {
-            const remainingWords = words.slice(i).join(' ');
-            lines.push(truncateToWidth(remainingWords, maxWidth, font, size));
-            currentLine = '';
-            break;
+          if (currentLine) {
+            lines.push(currentLine);
+            if (!unlimited && lines.length === effectiveMaxLines - 1) {
+              const remainingWords = words.slice(i).join(' ');
+              lines.push(truncateToWidth(remainingWords, maxWidth, font, size));
+              currentLine = '';
+              break;
+            }
           }
-          currentLine = word;
+          if (font.widthOfTextAtSize(word, size) > maxWidth) {
+            const parts = splitLongToken(word);
+            for (let k = 0; k < parts.length - 1; k++) {
+              if (!unlimited && lines.length >= effectiveMaxLines - 1) {
+                lines.push(truncateToWidth(parts.slice(k).join(''), maxWidth, font, size));
+                currentLine = '';
+                break;
+              }
+              lines.push(parts[k]);
+            }
+            if (!unlimited && lines.length >= effectiveMaxLines) {
+              currentLine = '';
+              break;
+            }
+            currentLine = parts[parts.length - 1] || '';
+          } else {
+            currentLine = word;
+          }
         }
       } catch (e) {
         currentLine = word;
       }
     }
-    if (currentLine && lines.length < maxLines) {
-      lines.push(truncateToWidth(currentLine, maxWidth, font, size));
+    if (currentLine && lines.length < effectiveMaxLines) {
+      lines.push(unlimited ? currentLine : truncateToWidth(currentLine, maxWidth, font, size));
     }
-    if (lines.length >= maxLines) break;
+    if (lines.length >= effectiveMaxLines) break;
   }
   return lines;
 }
 
 /**
- * Computes wrapped cell lines and whether a product row needs 2 lines of height.
+ * Computes wrapped cell lines (without truncation) and max line count for a product row.
  */
 function getProductRowLines(p, colDefs, numColumns, fontBold, fontRegular, cellFontSize, rowNumber) {
   const colLines = [];
-  let rowNeedsTwoLines = false;
+  let maxLineCount = 1;
 
   colDefs.forEach((col, cIdx) => {
+    const usableW = Math.max(20.0, col.width - ((col.pad || 8.0) * 2));
     if (cIdx === 0) {
       colLines.push([String(rowNumber)]);
     } else if (numColumns === 1) {
       const descVal = p.description || p.name;
-      const lines = wrapTextLines(descVal, col.width - 16.0, fontRegular, cellFontSize, 2);
-      if (lines.length > 1) rowNeedsTwoLines = true;
+      const lines = wrapTextLines(descVal, usableW, fontRegular, cellFontSize, Infinity);
+      if (lines.length > maxLineCount) maxLineCount = lines.length;
       colLines.push(lines);
     } else if (numColumns === 2) {
       if (cIdx === 1) {
-        const lines = wrapTextLines(p.code, col.width - 12.0, fontBold, cellFontSize, 2);
-        if (lines.length > 1) rowNeedsTwoLines = true;
+        const lines = wrapTextLines(p.code, usableW, fontBold, cellFontSize, Infinity);
+        if (lines.length > maxLineCount) maxLineCount = lines.length;
         colLines.push(lines);
       } else {
         const descVal = p.name || p.description;
-        const lines = wrapTextLines(descVal, col.width - 16.0, fontRegular, cellFontSize, 2);
-        if (lines.length > 1) rowNeedsTwoLines = true;
+        const lines = wrapTextLines(descVal, usableW, fontRegular, cellFontSize, Infinity);
+        if (lines.length > maxLineCount) maxLineCount = lines.length;
         colLines.push(lines);
       }
     } else if (numColumns === 3) {
       if (cIdx === 1) {
-        const lines = wrapTextLines(p.code, col.width - 12.0, fontBold, cellFontSize, 2);
-        if (lines.length > 1) rowNeedsTwoLines = true;
+        const lines = wrapTextLines(p.code, usableW, fontBold, cellFontSize, Infinity);
+        if (lines.length > maxLineCount) maxLineCount = lines.length;
         colLines.push(lines);
       } else if (cIdx === 2) {
         const descVal = p.name || p.description;
-        const lines = wrapTextLines(descVal, col.width - 16.0, fontRegular, cellFontSize, 2);
-        if (lines.length > 1) rowNeedsTwoLines = true;
+        const lines = wrapTextLines(descVal, usableW, fontRegular, cellFontSize, Infinity);
+        if (lines.length > maxLineCount) maxLineCount = lines.length;
         colLines.push(lines);
       } else if (cIdx === 3) {
         const catVal = p.category || 'Halal Certified';
-        const lines = wrapTextLines(catVal, col.width - 16.0, fontRegular, cellFontSize, 2);
-        if (lines.length > 1) rowNeedsTwoLines = true;
+        const lines = wrapTextLines(catVal, usableW, fontRegular, cellFontSize, Infinity);
+        if (lines.length > maxLineCount) maxLineCount = lines.length;
         colLines.push(lines);
       }
     }
   });
 
-  return { colLines, rowNeedsTwoLines };
+  return { colLines, maxLineCount };
+}
+
+function getProductRowHeight(maxLineCount, baseRowHeight = 17.5) {
+  if (!maxLineCount || maxLineCount <= 1) return baseRowHeight;
+  return Math.max(23.5, maxLineCount * 10.5 + 3.0);
 }
 
 /**
@@ -261,7 +309,8 @@ function computeProductTableColumns(products, numColumns, fontBold, fontRegular)
       }
     }
   } catch (e) { }
-  const neededCodeW = Math.max(65.0, Math.min(120.0, Math.ceil(maxCodeTextW + 20.0)));
+  const maxCodeColW = numColumns === 2 ? 160.0 : 140.0;
+  const neededCodeW = Math.max(65.0, Math.min(maxCodeColW, Math.ceil(maxCodeTextW + 20.0)));
 
   // Measure max width of DESCRIPTION across all products
   let maxDescTextW = 60.0;
@@ -882,7 +931,7 @@ export async function generateCertificate(certData) {
   let page1Count = 0;
   let availCurY = page1HeaderBottomY;
   for (let i = 0; i < Math.min(allProducts.length, PAGE1_MAX); i++) {
-    const { rowNeedsTwoLines } = getProductRowLines(
+    const { maxLineCount } = getProductRowLines(
       allProducts[i],
       tableColDefs,
       numColumns,
@@ -891,7 +940,7 @@ export async function generateCertificate(certData) {
       cellFontSize,
       i + 1
     );
-    const thisH = rowNeedsTwoLines ? 23.5 : rowHeight;
+    const thisH = getProductRowHeight(maxLineCount, rowHeight);
     if (availCurY - thisH < MIN_PAGE1_TABLE_BOTTOM_Y) break;
     availCurY -= thisH;
     page1Count++;
@@ -902,10 +951,30 @@ export async function generateCertificate(certData) {
     pagesProducts = [[]];
   } else {
     pagesProducts.push(allProducts.slice(0, page1Count));
-    let remaining = allProducts.slice(page1Count);
-    while (remaining.length > 0) {
-      pagesProducts.push(remaining.slice(0, SUBSEQUENT_PAGE_LIMIT));
-      remaining = remaining.slice(SUBSEQUENT_PAGE_LIMIT);
+    let idxCursor = page1Count;
+    const SUBSEQUENT_HEADER_BOTTOM_Y = 542.0;
+    const MIN_SUBSEQUENT_BOTTOM_Y = 215.0;
+    while (idxCursor < allProducts.length) {
+      const pageSlice = [];
+      let subAvailY = SUBSEQUENT_HEADER_BOTTOM_Y;
+      while (idxCursor < allProducts.length && pageSlice.length < SUBSEQUENT_PAGE_LIMIT) {
+        const { maxLineCount } = getProductRowLines(
+          allProducts[idxCursor],
+          tableColDefs,
+          numColumns,
+          fontBold,
+          fontRegular,
+          cellFontSize,
+          idxCursor + 1
+        );
+        const thisH = getProductRowHeight(maxLineCount, rowHeight);
+        // Always place at least 1 row per page even if extraordinarily tall
+        if (pageSlice.length > 0 && (subAvailY - thisH < MIN_SUBSEQUENT_BOTTOM_Y)) break;
+        subAvailY -= thisH;
+        pageSlice.push(allProducts[idxCursor]);
+        idxCursor++;
+      }
+      pagesProducts.push(pageSlice);
     }
   }
   const totalPages = pagesProducts.length;
@@ -1212,7 +1281,7 @@ export async function generateCertificate(certData) {
       globalProductIndex++;
 
       // Pre-compute wrapped lines for all cells in this row
-      const { colLines, rowNeedsTwoLines } = getProductRowLines(
+      const { colLines, maxLineCount } = getProductRowLines(
         p,
         colDefs,
         numColumns,
@@ -1222,7 +1291,7 @@ export async function generateCertificate(certData) {
         globalProductIndex
       );
 
-      const thisRowHeight = rowNeedsTwoLines ? 23.5 : rowHeight;
+      const thisRowHeight = getProductRowHeight(maxLineCount, rowHeight);
       curRowY -= thisRowHeight;
 
       // Horizontal bottom divider
@@ -1264,20 +1333,15 @@ export async function generateCertificate(certData) {
         } else {
           const pad = col.pad || 8.0;
           if (lines.length > 1) {
-            // Draw 2 lines cleanly at full cellFontSize (9.0pt) - maintaining exact same font size
-            page.drawText(lines[0], {
-              x: rowXCursor + pad,
-              y: curRowY + thisRowHeight - 10.5,
-              size: cellFontSize,
-              font: cellFont,
-              color: cDark
-            });
-            page.drawText(lines[1], {
-              x: rowXCursor + pad,
-              y: curRowY + 3.0,
-              size: cellFontSize,
-              font: cellFont,
-              color: cDark
+            // Draw all wrapped lines cleanly at full cellFontSize (9.0pt) inside expanded box
+            lines.forEach((lineText, lIdx) => {
+              page.drawText(lineText, {
+                x: rowXCursor + pad,
+                y: curRowY + thisRowHeight - 10.5 - (lIdx * 10.5),
+                size: cellFontSize,
+                font: cellFont,
+                color: cDark
+              });
             });
           } else if (lines.length === 1) {
             // Single line vertically centered
