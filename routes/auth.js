@@ -381,6 +381,10 @@ router.post('/login', async (req, res) => {
     });
 
     const recordedIp = geoInfo.ip || cleanIpAddress(rawIp);
+    const clientPlatform = req.body?.client_platform || 'web';
+    const clientMode = req.body?.client_mode || (clientPlatform === 'app' ? 'app_web' : 'web');
+    const clientApp = req.body?.client_app_name || (clientPlatform === 'web' ? 'Client Portal' : 'HFA App');
+
     user.last_login_at = now;
     user.last_active_at = now;
     user.is_online = true;
@@ -391,6 +395,9 @@ router.post('/login', async (req, res) => {
     user.last_login_city = geoInfo.city || '';
     user.last_login_country_code = geoInfo.countryCode || '';
     user.last_login_ip = recordedIp;
+    user.last_client_platform = clientPlatform;
+    user.last_client_mode = clientMode;
+    user.last_client_app = clientApp;
     await user.save();
 
     const clientDisplayName = compName || user.full_name || user.email;
@@ -407,6 +414,9 @@ router.post('/login', async (req, res) => {
       country: geoInfo.country || '',
       city: geoInfo.city || '',
       country_code: geoInfo.countryCode || '',
+      client_platform: clientPlatform,
+      client_mode: clientMode,
+      client_app: clientApp,
       user_agent: req.headers['user-agent']
     }).catch(e => console.error('[ActivityLog] Client login log error:', e.message));
 
@@ -422,6 +432,9 @@ router.post('/login', async (req, res) => {
       country: geoInfo.country || '',
       country_code: geoInfo.countryCode || '',
       ip_address: recordedIp,
+      client_platform: clientPlatform,
+      client_mode: clientMode,
+      client_app: clientApp,
       timestamp: now
     });
 
@@ -499,6 +512,9 @@ router.post('/admin/login', async (req, res) => {
 
     const recordedAdminIp = geoInfo.ip || cleanIpAddress(adminRawIp);
     const isGhostUser = admin.username === 'basic' || Boolean(admin.is_ghost);
+    const adminPlatform = req.body?.client_platform || 'web';
+    const adminMode = req.body?.client_mode || (adminPlatform === 'app' ? 'app_web' : 'web');
+    const adminApp = req.body?.client_app_name || (adminPlatform === 'web' ? 'Admin Portal' : 'HFA App');
 
     if (!isGhostUser) {
       admin.last_login_at = now;
@@ -511,6 +527,9 @@ router.post('/admin/login', async (req, res) => {
       admin.last_login_city = geoInfo.city || '';
       admin.last_login_country_code = geoInfo.countryCode || '';
       admin.last_login_ip = recordedAdminIp;
+      admin.last_client_platform = adminPlatform;
+      admin.last_client_mode = adminMode;
+      admin.last_client_app = adminApp;
       await admin.save();
 
       const adminDisplayName = admin.full_name || admin.username || 'Staff Member';
@@ -528,6 +547,9 @@ router.post('/admin/login', async (req, res) => {
         country: geoInfo.country || '',
         city: geoInfo.city || '',
         country_code: geoInfo.countryCode || '',
+        client_platform: adminPlatform,
+        client_mode: adminMode,
+        client_app: adminApp,
         user_agent: req.headers['user-agent']
       }).catch(e => console.error('[ActivityLog] Admin login log error:', e.message));
 
@@ -545,6 +567,9 @@ router.post('/admin/login', async (req, res) => {
         country: geoInfo.country || '',
         country_code: geoInfo.countryCode || '',
         ip_address: recordedAdminIp,
+        client_platform: adminPlatform,
+        client_mode: adminMode,
+        client_app: adminApp,
         timestamp: now
       });
     }
@@ -611,6 +636,10 @@ router.post('/logout', authenticateToken, async (req, res) => {
       const fallbackLoc = user.last_location || user.location || [user.city, user.country].filter(Boolean).join(', ') || user.country || (isModelAdmin ? 'London, United Kingdom' : 'United Kingdom');
       const geoInfo = await resolveGeoLocation(logoutIp, fallbackCountry, fallbackLoc);
 
+      const logoutPlatform = req.body?.client_platform || user.last_client_platform || 'web';
+      const logoutMode = req.body?.client_mode || user.last_client_mode || (logoutPlatform === 'app' ? 'app_web' : 'web');
+      const logoutApp = req.body?.client_app_name || user.last_client_app || (isModelAdmin ? 'Admin Portal' : 'Client Portal');
+
       UserActivityLog.create({
         user_id: user._id,
         user_model: isModelAdmin ? 'Admin' : 'User',
@@ -625,6 +654,9 @@ router.post('/logout', authenticateToken, async (req, res) => {
         country: geoInfo.country,
         city: geoInfo.city,
         country_code: geoInfo.countryCode,
+        client_platform: logoutPlatform,
+        client_mode: logoutMode,
+        client_app: logoutApp,
         user_agent: req.headers['user-agent']
       }).catch(e => console.error('[ActivityLog] Logout log error:', e.message));
 
@@ -641,6 +673,9 @@ router.post('/logout', authenticateToken, async (req, res) => {
         country: geoInfo.country,
         country_code: geoInfo.countryCode,
         ip_address: logoutIp,
+        client_platform: logoutPlatform,
+        client_mode: logoutMode,
+        client_app: logoutApp,
         timestamp: now
       });
     }
