@@ -1,8 +1,57 @@
 import express from 'express';
 import Notification from '../models/Notification.js';
+import PushSubscription from '../models/PushSubscription.js';
 import { authenticateToken } from '../middleware/auth.js';
+import { getVapidPublicKey } from '../lib/webPush.js';
 
 const router = express.Router();
+
+// GET /api/notifications/vapid-public-key
+router.get('/vapid-public-key', (req, res) => {
+  res.json({ publicKey: getVapidPublicKey() });
+});
+
+// POST /api/notifications/subscribe
+router.post('/subscribe', authenticateToken, async (req, res) => {
+  try {
+    const { subscription, app_name } = req.body;
+    if (!subscription?.endpoint || !subscription?.keys?.p256dh || !subscription?.keys?.auth) {
+      return res.status(400).json({ error: 'Invalid push subscription object' });
+    }
+
+    await PushSubscription.findOneAndUpdate(
+      { endpoint: subscription.endpoint },
+      {
+        user_id: req.user._id,
+        endpoint: subscription.endpoint,
+        keys: {
+          p256dh: subscription.keys.p256dh,
+          auth: subscription.keys.auth
+        },
+        app_name: app_name || 'HFA App',
+        user_agent: req.headers['user-agent'] || ''
+      },
+      { upsert: true, new: true }
+    );
+
+    res.json({ success: true, message: 'Push subscription saved' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/notifications/unsubscribe
+router.post('/unsubscribe', authenticateToken, async (req, res) => {
+  try {
+    const { endpoint } = req.body;
+    if (endpoint) {
+      await PushSubscription.deleteOne({ endpoint, user_id: req.user._id });
+    }
+    res.json({ success: true, message: 'Push subscription removed' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
 
 // GET /api/notifications
 router.get('/', authenticateToken, async (req, res) => {
