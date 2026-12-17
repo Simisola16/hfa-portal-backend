@@ -2,7 +2,7 @@ import express from 'express';
 import Notification from '../models/Notification.js';
 import PushSubscription from '../models/PushSubscription.js';
 import { authenticateToken } from '../middleware/auth.js';
-import { getVapidPublicKey } from '../lib/webPush.js';
+import { getVapidPublicKey, sendPushToUser } from '../lib/webPush.js';
 
 const router = express.Router();
 
@@ -48,6 +48,25 @@ router.post('/unsubscribe', authenticateToken, async (req, res) => {
       await PushSubscription.deleteOne({ endpoint, user_id: req.user._id });
     }
     res.json({ success: true, message: 'Push subscription removed' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/notifications/test-push
+router.post('/test-push', authenticateToken, async (req, res) => {
+  try {
+    const count = await PushSubscription.countDocuments({ user_id: req.user._id });
+    if (count === 0) {
+      return res.status(400).json({ error: 'No subscribed device found for this account yet. Please allow notifications first.' });
+    }
+    await sendPushToUser(req.user._id, {
+      title: 'HFA Push Notification Active',
+      body: 'Your device is subscribed and receiving real-time VAPID push alerts.',
+      type: 'success',
+      url: '/'
+    });
+    res.json({ success: true, message: 'Test push notification sent!' });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

@@ -10,7 +10,7 @@ import Site from '../models/Site.js';
 import Signature from '../models/Signature.js';
 import { generateHfaId } from '../lib/idGenerator.js';
 import { authenticateToken, requireAdmin, requireStaff, isStaffUser } from '../middleware/auth.js';
-import { createNotification } from '../lib/notifications.js';
+import { createNotification, notifySignatories } from '../lib/notifications.js';
 import { getIO } from '../lib/socket.js';
 import { getSuperadminEmails, sendEmail, emailFrom } from '../lib/mailer.js';
 import dotenv from 'dotenv';
@@ -613,6 +613,16 @@ router.post('/:id/logsheet', authenticateToken, requireStaff, async (req, res) =
     await logsheet.save();
     app.logsheet_id = logsheet._id;
     await app.save();
+
+    if (submit_for_signature) {
+      const refLabel = app.application_number || 'Extension';
+      const compLabel = logsheet.company_name || app.company_name || 'Applicant Company';
+      notifySignatories(
+        '⏳ Extension Logsheet Awaiting Signature',
+        `${compLabel} (${refLabel}) extension logsheet is ready for your signature.`,
+        `/logsheet/${logsheet._id}`
+      ).catch(() => {});
+    }
 
     emitExtensionUpdate(app, 'logsheet_saved');
 
