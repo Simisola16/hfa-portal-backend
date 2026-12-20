@@ -10,6 +10,8 @@ const applicationLogsheetSchema = new mongoose.Schema({
     default: 'application' 
   },
   is_kfc: { type: Boolean, default: false },
+  kfc_franchise_name: { type: String, default: '' },
+  kfc_request_ids: [{ type: String }],
   direct_ref: String, // e.g. DL-2026-XXXX for direct logsheets
   logsheet_number: { type: String, index: true }, // Formal logsheet identifier e.g. LOG-XXXX
   legacy_id: { type: String, index: true },
@@ -44,7 +46,9 @@ const applicationLogsheetSchema = new mongoose.Schema({
     product_type: String,
     ingredients: String,
     e_numbers: String,
-    halal_status: String
+    halal_status: String,
+    supplier: String,
+    request_id: String
   }],
   // For main certification flow logsheets
   application_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Application' },
