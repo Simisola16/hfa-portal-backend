@@ -11,6 +11,7 @@ import { authenticateToken, requireAdmin, userHasRole } from '../middleware/auth
 import { emitApplicationUpdate } from '../lib/socket.js';
 import { createNotification, notifySignatories } from '../lib/notifications.js';
 import { generateHfaId, normalizeHfaTypeCode, generateLogsheetNumber, getLogsheetEffectiveRef } from '../lib/idGenerator.js';
+import { fetchKfcRequestedFranchises, syncKfcRequests } from '../lib/kfcIntegration.js';
 import dotenv from 'dotenv';
 import { getAdminUrl } from '../lib/urls.js';
 import { getSuperadminEmails, sendEmail, emailFrom } from '../lib/mailer.js';
@@ -230,6 +231,8 @@ router.post('/direct', authenticateToken, requireAdmin, async (req, res) => {
       role,
       signature_url,
       signature_name,
+      kfc_franchise_name,
+      kfc_request_ids,
       send_signatory_notifications = true
     } = req.body;
 
@@ -481,6 +484,75 @@ router.post('/direct', authenticateToken, requireAdmin, async (req, res) => {
   }
 });
 
+// GET /api/application-logsheets/kfc/requested-franchises
+// Returns ONLY KFC franchises that have requested products from kfchq / kfc_admin (cross-backend proxy)
+router.get('/kfc/requested-franchises', authenticateToken, requireAdmin, async (req, res) => {
+  try {
+    const isSuperAdmin = req.user.role === 'superadmin' || (Array.isArray(req.user.roles) && req.user.roles.includes('superadmin'));
+    const hasKfcAccess = isSuperAdmin || Boolean(req.user.can_create_kfc_logsheet) || Boolean(req.user.can_sign_logsheet);
+    if (!hasKfcAccess) {
+      return res.status(403).json({ error: 'Access denied. KFC Logsheet Privilege required.' });
+    }
+
+    const includeCompleted = req.query.includeCompleted === 'true' || req.query.includeCompleted === '1';
+    const [summary, localKfcLogs] = await Promise.all([
+      fetchKfcRequestedFranchises({ includeCompleted }),
+      ApplicationLogsheet.find({
+        $or: [{ is_kfc: true }, { source_type: 'kfc' }, { logsheet_type: 'kfc' }],
+        kfc_request_ids: { $exists: true, $ne: [] }
+      }).select('_id direct_ref logsheet_number status kfc_request_ids').sort({ createdAt: -1 }).lean()
+    ]);
+
+    const logByReqId = new Map();
+    for (const log of localKfcLogs) {
+      for (const rid of (log.kfc_request_ids || [])) {
+        const key = String(rid);
+        if (!logByReqId.has(key)) {
+          logByReqId.set(key, {
+            id: String(log._id),
+            ref: log.logsheet_number || log.direct_ref || `KFC-${String(log._id).slice(-6).toUpperCase()}`,
+            status: log.status || 'Waiting for Signature'
+          });
+        }
+      }
+    }
+
+    const enrichedFranchises = (summary.franchises || []).map(fran => {
+      const enrichedProducts = (fran.products || []).map(p => {
+        const localLog = logByReqId.get(String(p.requestId));
+        if (!localLog) return p;
+        return {
+          ...p,
+          hfaLogsheetId: p.hfaLogsheetId || localLog.id,
+          hfaLogsheetRef: p.hfaLogsheetRef || localLog.ref,
+          hfaLogsheetStatus: p.hfaLogsheetStatus || localLog.status,
+          isCompleted: p.isCompleted || localLog.status === 'Completed'
+        };
+      });
+      const visibleProducts = includeCompleted ? enrichedProducts : enrichedProducts.filter(p => !p.isCompleted);
+      return {
+        ...fran,
+        products: visibleProducts,
+        totalProducts: visibleProducts.length,
+        pendingCount: visibleProducts.filter(p => !p.isCompleted).length
+      };
+    }).filter(fran => fran.products.length > 0);
+
+    res.json({
+      data: enrichedFranchises,
+      meta: {
+        totalFranchises: enrichedFranchises.length,
+        totalProducts: enrichedFranchises.reduce((s, f) => s + f.totalProducts, 0),
+        totalCompletedProducts: summary.totalCompletedProducts || 0,
+        source: summary.source || 'kfc-api'
+      }
+    });
+  } catch (err) {
+    console.error('[KFC Logsheet] Failed to fetch requested franchises:', err.message);
+    res.status(502).json({ error: `Unable to fetch KFC product requests: ${err.message}` });
+  }
+});
+
 // POST /api/application-logsheets/kfc (Admin only with KFC Logsheet privilege)
 router.post('/kfc', authenticateToken, requireAdmin, async (req, res) => {
   try {
@@ -534,6 +606,8 @@ router.post('/kfc', authenticateToken, requireAdmin, async (req, res) => {
       role,
       signature_url,
       signature_name,
+      kfc_franchise_name,
+      kfc_request_ids,
       send_signatory_notifications = true
     } = req.body;
 
@@ -591,6 +665,8 @@ router.post('/kfc', authenticateToken, requireAdmin, async (req, res) => {
       if (Array.isArray(document_urls)) logsheet.document_urls = document_urls;
       if (Array.isArray(audit_reports)) logsheet.audit_reports = audit_reports;
       if (Array.isArray(products_list)) logsheet.products_list = products_list;
+      if (kfc_franchise_name !== undefined) logsheet.kfc_franchise_name = kfc_franchise_name;
+      if (Array.isArray(kfc_request_ids)) logsheet.kfc_request_ids = kfc_request_ids.map(String).filter(Boolean);
       if (req.body.clear_signatures === true && !req.body.is_redo) {
         logsheet.mufti_signature = null;
         logsheet.mufti_sign_name = null;
@@ -611,6 +687,8 @@ router.post('/kfc', authenticateToken, requireAdmin, async (req, res) => {
         source_type: 'kfc',
         logsheet_type: 'kfc',
         is_kfc: true,
+        kfc_franchise_name: kfc_franchise_name || company_name || '',
+        kfc_request_ids: Array.isArray(kfc_request_ids) ? kfc_request_ids.map(String).filter(Boolean) : [],
         direct_ref: directRef,
         logsheet_number: directRef,
         certificate_standard: 'KFC Logsheet',
@@ -687,6 +765,16 @@ router.post('/kfc', authenticateToken, requireAdmin, async (req, res) => {
     }
 
     await logsheet.save();
+
+    if (Array.isArray(logsheet.kfc_request_ids) && logsheet.kfc_request_ids.length > 0) {
+      await syncKfcRequests({
+        requestIds: logsheet.kfc_request_ids,
+        logsheetId: String(logsheet._id),
+        logsheetRef: directRef,
+        logsheetStatus: logsheet.status || 'Waiting for Signature',
+        approvedProducts: logsheet.products_list || []
+      });
+    }
 
     if (send_signatory_notifications) {
       const adminUrl = getAdminUrl();
@@ -1235,6 +1323,15 @@ router.put('/:id/status', authenticateToken, requireAdmin, async (req, res) => {
 
     const isKfcLogsheet = logsheet.is_kfc || logsheet.source_type === 'kfc' || logsheet.logsheet_type === 'kfc';
     if (isKfcLogsheet) {
+      if (Array.isArray(logsheet.kfc_request_ids) && logsheet.kfc_request_ids.length > 0) {
+        await syncKfcRequests({
+          requestIds: logsheet.kfc_request_ids,
+          logsheetId: String(logsheet._id),
+          logsheetRef: getLogsheetEffectiveRef(logsheet),
+          logsheetStatus: logsheet.status,
+          approvedProducts: logsheet.products_list || []
+        });
+      }
       return res.json({ data: logsheet, message: '🍗 KFC Logsheet approved successfully! Workflow completed and moved to Manage Logsheet.' });
     }
 
@@ -1400,6 +1497,15 @@ router.put('/:id/sign', authenticateToken, requireAdmin, async (req, res) => {
         logsheet.status = 'Completed';
         logsheet.updated_at = new Date();
         await logsheet.save();
+        if (Array.isArray(logsheet.kfc_request_ids) && logsheet.kfc_request_ids.length > 0) {
+          await syncKfcRequests({
+            requestIds: logsheet.kfc_request_ids,
+            logsheetId: String(logsheet._id),
+            logsheetRef: getLogsheetEffectiveRef(logsheet),
+            logsheetStatus: 'Completed',
+            approvedProducts: logsheet.products_list || []
+          });
+        }
         return res.json({
           data: logsheet,
           message: '🍗 KFC Logsheet approved successfully! Workflow completed and moved to Manage Logsheet.'
