@@ -3,7 +3,7 @@ import Admin from '../models/Admin.js';
 import User from '../models/User.js';
 import UserActivityLog from '../models/UserActivityLog.js';
 import { authenticateToken, requireSuperAdmin } from '../middleware/auth.js';
-import { isUserOnline, getOnlineUserIds } from '../lib/socket.js';
+import { isUserOnline, getOnlineUserIds, getOnlineUserSessions } from '../lib/socket.js';
 
 const router = express.Router();
 
@@ -21,11 +21,11 @@ router.get('/presence', authenticateToken, requireSuperAdmin, async (req, res) =
         username: { $ne: 'basic' },
         is_ghost: { $ne: true }
       })
-        .select('full_name username email role roles is_active last_active_at last_login_at last_logout_at is_online created_at last_location last_ip last_login_location last_login_country last_login_city last_login_country_code last_login_ip')
+        .select('full_name username email role roles is_active last_active_at last_login_at last_logout_at is_online created_at last_location last_ip last_login_location last_login_country last_login_city last_login_country_code last_login_ip last_client_platform last_client_mode last_client_app')
         .sort({ role: 1, full_name: 1 })
         .lean(),
       User.find({})
-        .select('full_name company_name email role client_role company_category is_active is_verified last_active_at last_login_at last_logout_at is_online created_at last_location last_ip last_login_location last_login_country last_login_city last_login_country_code last_login_ip')
+        .select('full_name company_name email role client_role company_category is_active is_verified last_active_at last_login_at last_logout_at is_online created_at last_location last_ip last_login_location last_login_country last_login_city last_login_country_code last_login_ip last_client_platform last_client_mode last_client_app')
         .sort({ company_name: 1, full_name: 1 })
         .lean(),
     ]);
@@ -34,6 +34,8 @@ router.get('/presence', authenticateToken, requireSuperAdmin, async (req, res) =
 
     const admins = rawAdmins.map(a => {
       const online = onlineSet.has(a._id.toString());
+      const activeSessions = online ? getOnlineUserSessions(a._id) : [];
+      const primarySession = activeSessions[0] || null;
       // Strict login location: where the user actually logged in
       const adminLoginLocation = a.last_login_location || a.last_location || null;
       const adminCountry = a.last_login_country || (adminLoginLocation ? adminLoginLocation.split(',').pop()?.trim() : null);
@@ -49,6 +51,10 @@ router.get('/presence', authenticateToken, requireSuperAdmin, async (req, res) =
         user_type: 'admin',
         is_active: a.is_active !== false,
         is_online: online,
+        client_platform: primarySession?.client_platform || a.last_client_platform || 'web',
+        client_mode: primarySession?.client_mode || a.last_client_mode || 'web',
+        client_app: primarySession?.client_app || a.last_client_app || 'Admin Portal',
+        active_sessions: activeSessions,
         // Location and IP are ONLY returned if the requesting user is the ghost superadmin
         location: isGhostViewer ? adminLoginLocation : null,
         country: isGhostViewer ? adminCountry : null,
@@ -62,6 +68,8 @@ router.get('/presence', authenticateToken, requireSuperAdmin, async (req, res) =
 
     const clients = rawClients.map(c => {
       const online = onlineSet.has(c._id.toString());
+      const activeSessions = online ? getOnlineUserSessions(c._id) : [];
+      const primarySession = activeSessions[0] || null;
       // Strict login location: where the user actually logged in (no fake fallback)
       const clientLoginLocation = c.last_login_location || c.last_location || null;
       const clientCountry = c.last_login_country || (clientLoginLocation ? clientLoginLocation.split(',').pop()?.trim() : null);
@@ -80,6 +88,10 @@ router.get('/presence', authenticateToken, requireSuperAdmin, async (req, res) =
         is_active: c.is_active !== false,
         is_verified: Boolean(c.is_verified),
         is_online: online,
+        client_platform: primarySession?.client_platform || c.last_client_platform || 'web',
+        client_mode: primarySession?.client_mode || c.last_client_mode || 'web',
+        client_app: primarySession?.client_app || c.last_client_app || 'Client Portal',
+        active_sessions: activeSessions,
         // Location and IP are ONLY returned if the requesting user is the ghost superadmin
         location: isGhostViewer ? clientLoginLocation : null,
         country: isGhostViewer ? clientCountry : null,

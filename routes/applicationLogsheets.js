@@ -9,7 +9,7 @@ import Admin from '../models/Admin.js';
 import SurveillanceSchedule from '../models/SurveillanceSchedule.js';
 import { authenticateToken, requireAdmin, userHasRole } from '../middleware/auth.js';
 import { emitApplicationUpdate } from '../lib/socket.js';
-import { createNotification } from '../lib/notifications.js';
+import { createNotification, notifySignatories } from '../lib/notifications.js';
 import { generateHfaId, normalizeHfaTypeCode, generateLogsheetNumber, getLogsheetEffectiveRef } from '../lib/idGenerator.js';
 import { fetchKfcRequestedFranchises, syncKfcRequests } from '../lib/kfcIntegration.js';
 import dotenv from 'dotenv';
@@ -42,6 +42,15 @@ function getSignatoryEmails() {
  * Returns { sent: number, failed: number }.
  */
 async function sendSignatoryEmails({ logsheet, applicationNumber, adminUrl, customEmails, customMessage }) {
+  // Also send in-app + VAPID Web Push notifications to committee signatories
+  const refLabel = applicationNumber || logsheet?.logsheet_number || logsheet?.direct_ref || 'Logsheet';
+  const companyLabel = logsheet?.company_name || 'Applicant Company';
+  notifySignatories(
+    '✍️ Logsheet Awaiting Signature',
+    customMessage || `${companyLabel} (${refLabel}) is ready for your committee signature.`,
+    `/logsheet/${logsheet?._id || ''}`
+  ).catch(() => {});
+
   let addresses = [];
   if (customEmails && customEmails.length > 0) {
     addresses = customEmails;

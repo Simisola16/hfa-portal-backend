@@ -30,6 +30,9 @@ const userActivityLogSchema = new mongoose.Schema({
   country: String,
   city: String,
   country_code: String,
+  client_platform: String,
+  client_mode: String,
+  client_app: String,
   user_agent: String,
   created_at: {
     type: Date,
