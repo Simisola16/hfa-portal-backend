@@ -227,6 +227,15 @@ router.post('/', authenticateToken, requireAdmin, async (req, res) => {
       status: 'scheduled'
     });
     const saved = await audit.save();
+    if (inspector_id && mongoose.Types.ObjectId.isValid(String(inspector_id))) {
+      await createNotification(
+        String(inspector_id),
+        'New Audit Assigned 📋',
+        `You have been assigned a new ${audit_type || 'Initial'} audit${scheduled_date ? ` for ${new Date(scheduled_date).toDateString()}` : ''}.`,
+        'info',
+        `/audit/${application_id || saved._id}`
+      );
+    }
     res.status(201).json({ data: saved });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1067,6 +1076,30 @@ router.post('/assign-auditors', authenticateToken, requireAuditManager, async (r
       'info',
       '/applications'
     );
+
+    // Notify each assigned auditor in-app and via VAPID Web Push
+    const notifiedAuditorIds = new Set();
+    for (const auditor of Array.isArray(auditors) ? auditors : []) {
+      let auditorUserId = auditor?._id || auditor?.id;
+      if (!auditorUserId || !mongoose.Types.ObjectId.isValid(String(auditorUserId))) {
+        const audEmail = (auditor?.email || '').trim().toLowerCase();
+        if (audEmail) {
+          const matchedAdmin = await Admin.findOne({ email: audEmail }).select('_id').lean().catch(() => null);
+          if (matchedAdmin?._id) auditorUserId = matchedAdmin._id;
+        }
+      }
+      const idStr = auditorUserId ? String(auditorUserId) : '';
+      if (idStr && mongoose.Types.ObjectId.isValid(idStr) && !notifiedAuditorIds.has(idStr)) {
+        notifiedAuditorIds.add(idStr);
+        await createNotification(
+          idStr,
+          'New Audit Assigned 📋',
+          `You have been assigned to audit ${companyName} (${siteName}) — ${appRef} on ${auditDate}.`,
+          'info',
+          `/audit/${audit.application_id?._id || audit.application_id || audit._id}`
+        );
+      }
+    }
 
     const auditorNames = auditors.map(a => `${a.name || 'Auditor'}${a.role ? ` (${a.role.replace(/_/g, ' ')})` : ''}`).join(', ');
     await sendClientEmail(
